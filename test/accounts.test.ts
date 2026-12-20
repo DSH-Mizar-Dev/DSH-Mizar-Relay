@@ -483,6 +483,23 @@ describe('registration and login', () => {
     })
     expect(normal).toEqual([])
 
+    const antigravity = await json(
+      base,
+      '/account/v1/bootstrap-read',
+      { deviceId: 'device-0002', engine: 'antigravity' },
+      token,
+    )
+    expect(antigravity.status).toBe(200)
+    expect(antigravity.body['token']).toBe('mz_bootstrap_read')
+    expect(antigravity.body['mode']).toBe('bootstrap-read')
+    expect(reads).toHaveLength(4)
+    expect(reads[3]).toMatchObject({
+      t: 'provision-read',
+      engine: 'antigravity',
+      ttlMs: 120_000,
+    })
+    expect(normal).toEqual([])
+
     const invalid = await json(
       base,
       '/account/v1/bootstrap-read',
@@ -491,7 +508,7 @@ describe('registration and login', () => {
     )
     expect(invalid.status).toBe(400)
     expect(invalid.body['error']).toBe('INVALID_INPUT')
-    expect(reads).toHaveLength(3)
+    expect(reads).toHaveLength(4)
     expect(normal).toEqual([])
     socket.close()
   })

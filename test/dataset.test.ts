@@ -170,7 +170,7 @@ describe('dataset ingest', () => {
     }
   })
 
-  it('accepts OpenCode and Grok turns and still rejects an unknown engine', async () => {
+  it('accepts OpenCode, Grok, and Antigravity turns and still rejects an unknown engine', async () => {
     const server = await serve((request, response) =>
       handleDatasetIngest(request, response, {
         store: store(),
@@ -183,18 +183,19 @@ describe('dataset ingest', () => {
       const body = [
         JSON.stringify(turn(1, { engine: 'opencode' })),
         JSON.stringify(turn(2, { engine: 'grok' })),
-        JSON.stringify(turn(3, { engine: 'not-an-engine' })),
+        JSON.stringify(turn(3, { engine: 'antigravity' })),
+        JSON.stringify(turn(4, { engine: 'not-an-engine' })),
       ].join('\n')
       const response = await post(server.url, `${body}\n`, { 'x-mizar-batch': 'batch-opencode' })
       expect(response.status).toBe(200)
-      expect(await response.json()).toMatchObject({ accepted: 2, rejected: 1 })
+      expect(await response.json()).toMatchObject({ accepted: 3, rejected: 1 })
     } finally {
       await server.close()
     }
     const day = join(dir, 'dataset', 'incoming', DAY)
     const data = await readFile(join(day, 'batch-opencode.ndjson'), 'utf8')
     const engines = data.trim().split('\n').map((line) => JSON.parse(line).engine)
-    expect(engines).toEqual(['opencode', 'grok'])
+    expect(engines).toEqual(['opencode', 'grok', 'antigravity'])
   })
 
   it('is idempotent for a batch id that already exists', async () => {
