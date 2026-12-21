@@ -27,7 +27,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DIR="${MIZAR_UPDATE_DIR:-$HERE}"
-REPO="${MIZAR_UPDATE_REPO:-ShirazuNagisa/DSH-Mizar-Relay}"
+REPO="${MIZAR_UPDATE_REPO:-DSH-Mizar-Dev/DSH-Mizar-Relay}"
 DATA_DIR="${MIZAR_UPDATE_DATA_DIR:-$DIR/data}"
 
 MODE=apply
@@ -52,7 +52,7 @@ usage() {
   --auto    静默模式（定时器用），进度写进 data/update-state.json
 
 环境变量：
-  MIZAR_UPDATE_REPO       GitHub 仓库，默认 ShirazuNagisa/DSH-Mizar-Relay
+  MIZAR_UPDATE_REPO       GitHub 仓库，默认 DSH-Mizar-Dev/DSH-Mizar-Relay
   MIZAR_UPDATE_DIR        安装目录，默认脚本所在目录
   MIZAR_UPDATE_DATA_DIR   状态文件目录，默认 $MIZAR_UPDATE_DIR/data
 USAGE

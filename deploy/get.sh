@@ -4,7 +4,7 @@
 #
 # This file is meant to be piped into bash:
 #
-#   curl -fsSL https://raw.githubusercontent.com/ShirazuNagisa/DSH-Mizar-Relay/main/deploy/get.sh \
+#   curl -fsSL https://raw.githubusercontent.com/DSH-Mizar-Dev/DSH-Mizar-Relay/main/deploy/get.sh \
 #     | sudo bash -s -- --domain relay.example.com
 #
 # It therefore must not use BASH_SOURCE or read anything from its own directory:
@@ -25,7 +25,7 @@
 #
 set -euo pipefail
 
-REPO=ShirazuNagisa/DSH-Mizar-Relay
+REPO=DSH-Mizar-Dev/DSH-Mizar-Relay
 
 DOMAIN=''
 EMAIL=''
@@ -55,7 +55,7 @@ usage() {
   cat <<'USAGE'
 DSH-Mizar 自建服务器 · 一条命令安装
 
-  curl -fsSL https://raw.githubusercontent.com/ShirazuNagisa/DSH-Mizar-Relay/main/deploy/get.sh \
+  curl -fsSL https://raw.githubusercontent.com/DSH-Mizar-Dev/DSH-Mizar-Relay/main/deploy/get.sh \
     | sudo bash -s -- --domain relay.example.com [选项]
 
   --domain <host|https origin>  必填；域名或 https://域名

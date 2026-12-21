@@ -1,6 +1,6 @@
 [Unit]
 Description=Daily 04:00 flush of anonymous dataset batches
-Documentation=https://github.com/ShirazuNagisa/DSH-Mizar
+Documentation=https://github.com/DSH-Mizar-Dev/DSH-Mizar
 
 [Timer]
 # Local server time. On both production relays that is Asia/Shanghai; check with

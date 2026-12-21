@@ -70,7 +70,7 @@ usage() {
 DSH-Mizar relay 安装器
 
 自建模式（推荐，一条命令）：
-  curl -fsSL https://raw.githubusercontent.com/ShirazuNagisa/DSH-Mizar-Relay/main/deploy/get.sh \
+  curl -fsSL https://raw.githubusercontent.com/DSH-Mizar-Dev/DSH-Mizar-Relay/main/deploy/get.sh \
     | sudo bash -s -- --domain relay.example.com
 
   或解包 release 后在本目录运行：
@@ -1000,7 +1000,7 @@ DONE
   cat <<'HINT'
 
   一条命令安装（自建域名 + 自动 HTTPS + 自动更新）：
-    curl -fsSL https://raw.githubusercontent.com/ShirazuNagisa/DSH-Mizar-Relay/main/deploy/get.sh \
+    curl -fsSL https://raw.githubusercontent.com/DSH-Mizar-Dev/DSH-Mizar-Relay/main/deploy/get.sh \
       | sudo bash -s -- --domain relay.example.com
 
   自建模式会把中继装到 /opt/dsh-mizar-relay，不需要在宝塔里配站点。

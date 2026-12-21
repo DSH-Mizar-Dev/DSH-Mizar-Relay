@@ -20,7 +20,7 @@ AGI Mizar 桌面端 ──出站 wss──▶ 这台服务器 ◀──https─�
 ## 自建：一条命令
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ShirazuNagisa/DSH-Mizar-Relay/main/deploy/get.sh \
+curl -fsSL https://raw.githubusercontent.com/DSH-Mizar-Dev/DSH-Mizar-Relay/main/deploy/get.sh \
   | sudo bash -s -- --domain relay.example.com
 ```
 

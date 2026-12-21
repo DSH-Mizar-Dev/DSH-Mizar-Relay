@@ -769,7 +769,7 @@ interface SelfHostFileConfig {
 }
 
 /** The repository the official bundle publishes its releases to. */
-export const DEFAULT_GITHUB_REPO = 'ShirazuNagisa/DSH-Mizar-Relay'
+export const DEFAULT_GITHUB_REPO = 'DSH-Mizar-Dev/DSH-Mizar-Relay'
 
 /**
  * Resolve the self-hosting block.

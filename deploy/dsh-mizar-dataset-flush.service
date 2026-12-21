@@ -1,6 +1,6 @@
 [Unit]
 Description=AGI Mizar dataset flush (anonymous turns, account relay -> free relay)
-Documentation=https://github.com/ShirazuNagisa/DSH-Mizar
+Documentation=https://github.com/DSH-Mizar-Dev/DSH-Mizar
 After=network-online.target dsh-mizar-relay.service
 Wants=network-online.target
 

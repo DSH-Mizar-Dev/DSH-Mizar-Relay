@@ -78,7 +78,7 @@ async function start(options: { pin?: string; updateToken?: string } = {}): Prom
         publicURL: 'https://relay.example.com',
         autoUpdate: false,
         updateScript: '',
-        githubRepo: 'ShirazuNagisa/DSH-Mizar-Relay',
+        githubRepo: 'DSH-Mizar-Dev/DSH-Mizar-Relay',
         dataDir: '/tmp/dsh-mizar-relay-selfhost-tests',
       },
     }),
