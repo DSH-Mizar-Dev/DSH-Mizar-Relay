@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { aggregateActivity, type ActivityHostSnapshot } from '../src/activity-aggregate.js'
+import {
+  ACTIVITY_FOCUS_MAX_CODE_POINTS,
+  aggregateActivity,
+  type ActivityHostSnapshot,
+} from '../src/activity-aggregate.js'
 
 const now = 1_800_000_000_000
 
@@ -188,6 +192,34 @@ describe('aggregateActivity', () => {
       'request-2',
       'request-3',
     ])
+  })
+
+  it('keeps each host focus and omits a blank one', () => {
+    const state = aggregateActivity([
+      host('host-a', [{
+        sessionId: 'from-a', title: 'A', runningSince: now - 1_000, focus: '  调查 CI  ',
+      }]),
+      host('host-b', [{
+        sessionId: 'from-b', title: 'B', runningSince: now - 2_000, focus: '   ',
+      }]),
+    ], now, 1)
+
+    const byId = new Map(state.rows.map((row) => [row.id, row]))
+    expect(byId.get('from-a')?.focus).toBe('调查 CI')
+    expect(byId.get('from-b')).not.toHaveProperty('focus')
+    expect(byId.get('from-a')?.hostId).toBe('host-a')
+    expect(byId.get('from-b')?.hostId).toBe('host-b')
+  })
+
+  it('clips an oversized focus inside the content-state budget', () => {
+    const state = aggregateActivity([
+      host('host-a', [{
+        sessionId: 'session', title: 'Task', runningSince: now, focus: '句'.repeat(400),
+      }]),
+    ], now, 1)
+
+    expect(Array.from(state.rows[0]?.focus ?? '')).toHaveLength(ACTIVITY_FOCUS_MAX_CODE_POINTS)
+    expect(Buffer.byteLength(JSON.stringify(state), 'utf8')).toBeLessThanOrEqual(3_500)
   })
 
   it('returns a stable empty state for no hosts', () => {

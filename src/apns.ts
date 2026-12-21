@@ -34,7 +34,7 @@
  */
 import { connect, constants, type ClientHttp2Session } from 'node:http2'
 import { createPrivateKey, sign, type KeyObject } from 'node:crypto'
-import type { AggregatedActivityContentState } from './activity-aggregate.js'
+import { clipActivityFocus, type AggregatedActivityContentState } from './activity-aggregate.js'
 
 /** Which APNs a token belongs to. The two do not accept each other's tokens. */
 export type ApnsEnvironment = 'sandbox' | 'production'
@@ -163,6 +163,14 @@ export interface ApnsActivityRow {
   readonly runningSince: number
   /** When the row began waiting, in epoch milliseconds, if known. */
   readonly waitingSince?: number
+  /**
+   * The macro stage sentence for this row.
+   *
+   * Optional. Empty or whitespace is treated as absent so the content state
+   * omits the key. A long sentence is clipped before it can crowd the 4KB
+   * APNs payload.
+   */
+  readonly focus?: string
 }
 
 /**
@@ -238,9 +246,11 @@ export interface ApnsLiveActivityUpdate {
   /**
    * How urgently the system should deliver this update.
    *
-   * A heartbeat carries nothing new; priority 5 keeps it out of Apple's
-   * ActivityKit budget while a state change stays at 10. `undefined` means 10,
-   * which is the old behaviour for every caller that predates heartbeats.
+   * A heartbeat, or an update whose only change is the macro `focus` sentence,
+   * carries nothing the operator has to see at once. Priority 5 keeps that
+   * push out of Apple's ActivityKit budget. A start, an approval or question
+   * change, a row added or removed, and an end stay at 10. `undefined` means
+   * 10, which is the old behaviour for every caller that predates this field.
    */
   readonly priority?: 5 | 10
 }
@@ -468,19 +478,25 @@ export function buildLiveActivityContentState(
   approvals: readonly ApnsActivityApproval[] = [],
 ): Record<string, unknown> {
   const state = {
-    rows: rows.map((row) => ({
-      id: row.sessionId,
-      // The title is what the card says; the instruction is deliberately not
-      // carried, because it lives in the conversation log and a second copy of
-      // it on a push payload is a copy Apple and the operator's network see.
-      prompt: '',
-      title: row.title,
-      elapsed: Math.max(0, (now - row.runningSince) / 1000),
-      countingSince: row.runningSince / 1000 - SWIFT_REFERENCE_EPOCH,
-      ...(row.waitingSince === undefined
-        ? {}
-        : { waitingSince: row.waitingSince / 1000 - SWIFT_REFERENCE_EPOCH }),
-    })),
+    rows: rows.map((row) => {
+      const focus = clipActivityFocus(row.focus)
+      return {
+        id: row.sessionId,
+        // The title is what the card says; the instruction is deliberately not
+        // carried, because it lives in the conversation log and a second copy of
+        // it on a push payload is a copy Apple and the operator's network see.
+        prompt: '',
+        title: row.title,
+        elapsed: Math.max(0, (now - row.runningSince) / 1000),
+        countingSince: row.runningSince / 1000 - SWIFT_REFERENCE_EPOCH,
+        ...(row.waitingSince === undefined
+          ? {}
+          : { waitingSince: row.waitingSince / 1000 - SWIFT_REFERENCE_EPOCH }),
+        // Absent when the publisher sent nothing worth drawing. An empty key
+        // would be a blank line, not "no sentence".
+        ...(focus === undefined ? {} : { focus }),
+      }
+    }),
     // Always present, even when empty: a card whose state has no approvals is a
     // card with nothing to answer, and a missing key would be a decode failure in
     // a Swift type that declares the array.
@@ -802,8 +818,9 @@ export class ApnsClient {
       'apns-topic': `${this.#config.topic}.push-type.liveactivity`,
       'apns-push-type': 'liveactivity',
       // Apple accepts an activity push at 5 or 10. Priority 10 counts toward the
-      // ActivityKit budget; 5 does not. A heartbeat carries no new state, so it
-      // asks for 5 and lets a real change ask for 10.
+      // ActivityKit budget; 5 does not. A heartbeat or a focus-only piggyback
+      // asks for 5. A start, an approval or question change, a row change, and
+      // an end ask for 10.
       'apns-priority': priority,
       // A start or an update describes work that is happening now: kept for
       // later, it is a card that is wrong in both directions. An end is the

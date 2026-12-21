@@ -1,6 +1,29 @@
 const SWIFT_REFERENCE_EPOCH = 978_307_200
 const MAX_CONTENT_BYTES = 3_500
 
+/**
+ * How long a Live Activity macro sentence may be, in Unicode code points.
+ *
+ * Same display cap as a row title. A focus line is one short stage sentence,
+ * and the aggregate shrinker below still keeps the encoded content state
+ * inside 3500 bytes so the APNs payload stays under its 4KB limit.
+ */
+export const ACTIVITY_FOCUS_MAX_CODE_POINTS = 140
+
+/**
+ * Keep a non-empty focus sentence, trimmed and capped.
+ *
+ * Blank text is absent: the content state omits the key rather than sending
+ * an empty line the widget would have to special-case.
+ */
+export function clipActivityFocus(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined
+  const trimmed = value.trim()
+  if (trimmed === '') return undefined
+  const clipped = prefixByCodePoint(trimmed, ACTIVITY_FOCUS_MAX_CODE_POINTS)
+  return clipped === '' ? undefined : clipped
+}
+
 export interface ActivityHostSnapshot {
   readonly hostId: string
   readonly hostName: string
@@ -12,6 +35,8 @@ export interface ActivityHostSnapshot {
     readonly waitingSince?: number
     readonly status?: 'running' | 'waitingApproval' | 'waitingAnswer' | 'offline'
     readonly allowedDeviceIds?: readonly string[]
+    /** Optional macro stage sentence. Absent when the publisher did not send one. */
+    readonly focus?: string
   }[]
   readonly approvals: readonly {
     readonly requestId: string
@@ -36,6 +61,8 @@ export interface AggregatedActivityContentState {
     readonly hostId: string
     readonly hostName: string
     readonly status: 'running' | 'waitingApproval' | 'waitingAnswer' | 'offline'
+    /** Macro stage sentence, omitted when the row has none. */
+    readonly focus?: string
   }[]
   readonly approvals: readonly {
     readonly requestId: string
@@ -62,6 +89,7 @@ interface Session {
   runningSince: number
   waitingSince?: number
   status: 'running' | 'waitingApproval' | 'waitingAnswer' | 'offline'
+  focus?: string
   order: number
 }
 
@@ -135,6 +163,7 @@ export function aggregateActivity(
   for (const snapshot of snapshots) {
     for (const row of snapshot.rows) {
       const key = sessionKey(snapshot.hostId, row.sessionId)
+      const focus = clipActivityFocus(row.focus)
       const candidate: Session = {
         hostId: snapshot.hostId,
         hostName: snapshot.hostName,
@@ -143,15 +172,19 @@ export function aggregateActivity(
         runningSince: row.runningSince,
         ...(row.waitingSince === undefined ? {} : { waitingSince: row.waitingSince }),
         status: row.status ?? 'running',
+        ...(focus === undefined ? {} : { focus }),
         order: order++,
       }
       const current = sessions.get(key)
       if (current === undefined || statusRank(candidate.status) < statusRank(current.status)) {
         sessions.set(key, candidate)
-      } else if (current.status === candidate.status && candidate.waitingSince !== undefined) {
-        current.waitingSince = current.waitingSince === undefined
-          ? candidate.waitingSince
-          : Math.min(current.waitingSince, candidate.waitingSince)
+      } else if (current.status === candidate.status) {
+        if (candidate.waitingSince !== undefined) {
+          current.waitingSince = current.waitingSince === undefined
+            ? candidate.waitingSince
+            : Math.min(current.waitingSince, candidate.waitingSince)
+        }
+        if (candidate.focus !== undefined) current.focus = candidate.focus
       }
     }
   }
@@ -242,6 +275,7 @@ export function aggregateActivity(
       hostId: session.hostId,
       hostName: session.hostName,
       status: session.status,
+      ...(session.focus === undefined ? {} : { focus: session.focus }),
     })),
     approvals: sortedApprovals.slice(0, 4).map((approval) => ({
       requestId: approval.requestId,
@@ -274,6 +308,9 @@ export function aggregateActivity(
       ...state.rows.flatMap((row, index) => [
         { kind: 'row' as const, index, field: 'title' as const, value: row.title },
         { kind: 'row' as const, index, field: 'hostName' as const, value: row.hostName },
+        ...(row.focus === undefined
+          ? []
+          : [{ kind: 'row' as const, index, field: 'focus' as const, value: row.focus }]),
       ]),
       ...state.approvals.flatMap((approval, index) => [
         { kind: 'approval' as const, index, field: 'tool' as const, value: approval.tool },
@@ -288,7 +325,14 @@ export function aggregateActivity(
       const shortened = prefix === "" ? "" : prefix.replace(/…$/, "") + "…"
       if (display.kind === 'row') {
         const row = state.rows[display.index]
-        if (row !== undefined) state.rows[display.index] = { ...row, [display.field]: shortened }
+        if (row !== undefined) {
+          if (display.field === 'focus' && shortened === '') {
+            const { focus: _focus, ...rest } = row
+            state.rows[display.index] = rest
+          } else {
+            state.rows[display.index] = { ...row, [display.field]: shortened }
+          }
+        }
       } else {
         const approval = state.approvals[display.index]
         if (approval !== undefined) {

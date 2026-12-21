@@ -34,7 +34,8 @@ import {
   MAX_PAYLOAD_BYTES,
   type ApnsConfig,
 } from '../src/apns.js'
-import { deliver, PushRegistry, readActivity, readDevice, readNotification } from '../src/push.js'
+import { ACTIVITY_FOCUS_MAX_CODE_POINTS } from '../src/activity-aggregate.js'
+import { deliver, deliverActivity, PushRegistry, readActivity, readDevice, readNotification } from '../src/push.js'
 
 /** A throwaway P-256 key, in the shape Apple hands out. */
 function testKey(): { pem: string; privateKey: KeyObject; publicKey: KeyObject } {
@@ -395,6 +396,26 @@ describe('starting a Live Activity from the computer', () => {
     const state = payload['aps'] as Record<string, unknown>
     const content = state['content-state'] as { rows: Array<{ elapsed: number }> }
     expect(content.rows[0]?.elapsed).toBe(0)
+  })
+
+  it('carries a non-empty focus and omits a blank one without exceeding 4KB', () => {
+    const payload = buildLiveActivityUpdatePayload({
+      token: 'activity1',
+      environment: 'sandbox',
+      rows: [
+        {
+          sessionId: 's1', title: 'T', runningSince: 1_700_000_000_000,
+          focus: '  正在调查源代码远端CI问题  ',
+        },
+        { sessionId: 's2', title: 'U', runningSince: 1_700_000_000_000, focus: ' \n ' },
+        { sessionId: 's3', title: 'V', runningSince: 1_700_000_000_000, focus: '句'.repeat(400) },
+      ],
+    }, 1_700_000_060_000)
+    const rows = (payload.aps['content-state'] as { rows: Array<Record<string, unknown>> }).rows
+    expect(rows[0]?.focus).toBe('正在调查源代码远端CI问题')
+    expect(rows[1]).not.toHaveProperty('focus')
+    expect(Array.from(String(rows[2]?.focus))).toHaveLength(ACTIVITY_FOCUS_MAX_CODE_POINTS)
+    expect(Buffer.byteLength(JSON.stringify(payload), 'utf8')).toBeLessThanOrEqual(4096)
   })
 })
 
@@ -1398,6 +1419,49 @@ describe('request validation', () => {
         ?.exceptDeviceIds[0],
     ).toHaveLength(200)
   })
+
+  it('reads an optional focus, clips it, and ignores a blank or non-string one', () => {
+    const base = {
+      phase: 'update', hostId: 'host', hostName: 'Host', snapshotVersion: 2,
+      sentAt: 1_800_000_000_000, approvals: [],
+    }
+    const parsed = readActivity({
+      ...base,
+      rows: [{ sessionId: 's', title: 't', runningSince: 1, focus: `  ${'句'.repeat(200)}  ` }],
+    })
+    expect(Array.from(parsed?.rows[0]?.focus ?? '')).toHaveLength(ACTIVITY_FOCUS_MAX_CODE_POINTS)
+    const blank = readActivity({
+      ...base,
+      rows: [{ sessionId: 's', title: 't', runningSince: 1, focus: '   ' }],
+    })
+    expect(blank?.rows[0]).not.toHaveProperty('focus')
+    const ignored = readActivity({
+      ...base,
+      rows: [{ sessionId: 's', title: 't', runningSince: 1, focus: 7 }],
+    })
+    expect(ignored).not.toBeNull()
+    expect(ignored?.rows[0]).not.toHaveProperty('focus')
+  })
+
+  it('keeps a turn_end summary and ignores one on any other kind', () => {
+    expect(readNotification({
+      title: '回合完成', body: '会话已完成', kind: 'turn_end', summary: '  已修好远端 CI  ',
+    })).toMatchObject({ body: '会话已完成', summary: '已修好远端 CI' })
+    expect(readNotification({
+      title: '回合完成', body: '会话已完成', kind: 'turn_end',
+    })?.summary).toBeUndefined()
+    expect(readNotification({
+      title: '回合完成', body: '会话已完成', kind: 'turn_end', summary: '   ',
+    })?.summary).toBeUndefined()
+    const other = readNotification({
+      title: 't', body: 'keep', kind: 'approval', summary: '不应采用',
+    })
+    expect(other).toMatchObject({ body: 'keep' })
+    expect(other?.summary).toBeUndefined()
+    expect(readNotification({
+      title: 't', body: 'old', kind: 'turn_end', summary: '结'.repeat(500),
+    })?.summary).toHaveLength(400)
+  })
 })
 
 it('keeps the full start envelope under APNs 4KB even with a large alert and a near-budget state', () => {
@@ -1417,4 +1481,285 @@ it('omits a legacy approval that cannot fit rather than sending a clipped action
   const state = (payload['aps'] as Record<string, unknown>)['content-state'] as { rows: unknown[]; approvals: unknown[] }
   expect(state.rows).toHaveLength(1)
   expect(state.approvals).toHaveLength(0)
+})
+
+describe('narrative focus priority and turn-end summaries', () => {
+  const runningSince = 1_700_000_000_000
+
+  function activityPush(sent: Seen | undefined): {
+    event: string
+    priority: string
+    rows: Array<Record<string, unknown>>
+  } {
+    expect(sent).toBeDefined()
+    const payload = JSON.parse(sent?.body ?? '{}') as {
+      aps: { event: string; 'content-state': { rows: Array<Record<string, unknown>> } }
+    }
+    return {
+      event: payload.aps.event,
+      priority: String(sent?.headers['apns-priority']),
+      rows: payload.aps['content-state'].rows,
+    }
+  }
+
+  async function publish(
+    apple: FakeApple,
+    registry: PushRegistry,
+    client: ApnsClient,
+    room: string,
+    body: unknown,
+  ): Promise<Seen> {
+    const request = readActivity(body)
+    expect(request).not.toBeNull()
+    const start = apple.seen.length
+    if (request === null) throw new Error('unreadable activity')
+    await deliverActivity({ registry, apns: client, log: () => {} }, room, request)
+    const sent = apple.seen[start]
+    expect(sent).toBeDefined()
+    if (sent === undefined) throw new Error('no live activity push')
+    return sent
+  }
+
+  function v2Body(
+    revision: number,
+    rows: readonly Record<string, unknown>[],
+    extra: Record<string, unknown> = {},
+    hostId = 'host-a',
+  ): Record<string, unknown> {
+    return {
+      phase: 'update',
+      hostId,
+      hostName: `Host ${hostId}`,
+      snapshotVersion: 2,
+      revision,
+      sentAt: 1_800_000_000_000 + revision,
+      rows,
+      approvals: [],
+      ...extra,
+    }
+  }
+
+  it('passes focus through a merged card and uses priority 5 only for a focus change', async () => {
+    const apple = await fakeApple(() => ({ status: 200 }))
+    const registry = new PushRegistry()
+    const phone = {
+      token: 'aabbccdd',
+      platform: 'ios' as const,
+      environment: 'sandbox' as const,
+      locale: 'zh',
+      mutedKinds: [],
+      liveActivityVersion: 2 as const,
+      liveActivityToken: 'feedface',
+      liveActivityStartToken: '9999',
+    }
+    registry.register('room-a', { ...phone, deviceId: 'phone-a' })
+    registry.register('room-b', { ...phone, deviceId: 'phone-b' })
+    const client = fakeClient(apple, testKey().pem)
+    const row = { sessionId: 'from-a', title: 'Refactor', runningSince, focus: '  正在调查  ' }
+
+    const first = activityPush(await publish(
+      apple, registry, client, 'room-a', v2Body(1, [row]),
+    ))
+    expect(first.event).toBe('update')
+    expect(first.priority).toBe('10')
+    expect(first.rows.map((entry) => entry['focus'])).toEqual(['正在调查'])
+
+    const other = activityPush(await publish(
+      apple, registry, client, 'room-b',
+      v2Body(1, [{ sessionId: 'from-b', title: 'Other', runningSince: runningSince - 1_000, focus: '   ' }], {}, 'host-b'),
+    ))
+    expect(other.priority).toBe('10')
+    const merged = new Map(other.rows.map((entry) => [entry['id'], entry]))
+    expect(merged.get('from-a')?.['focus']).toBe('正在调查')
+    expect(merged.get('from-b')).not.toHaveProperty('focus')
+
+    const focusOnly = activityPush(await publish(
+      apple, registry, client, 'room-a', v2Body(2, [{ ...row, focus: '正在修复' }]),
+    ))
+    expect(focusOnly.event).toBe('update')
+    expect(focusOnly.priority).toBe('5')
+    expect(new Map(focusOnly.rows.map((entry) => [entry['id'], entry])).get('from-b')).not.toHaveProperty('focus')
+    expect(new Map(focusOnly.rows.map((entry) => [entry['id'], entry])).get('from-a')?.['focus']).toBe('正在修复')
+
+    const repeated = activityPush(await publish(
+      apple, registry, client, 'room-a', v2Body(3, [{ ...row, focus: '正在修复' }]),
+    ))
+    expect(repeated.priority).toBe('10')
+
+    const titled = activityPush(await publish(
+      apple, registry, client, 'room-a', v2Body(4, [{ ...row, title: 'Renamed', focus: '正在修复' }]),
+    ))
+    expect(titled.priority).toBe('10')
+
+    const approvalStatus = activityPush(await publish(
+      apple, registry, client, 'room-a',
+      v2Body(5, [{ ...row, title: 'Renamed', focus: '正在修复', status: 'waitingApproval' }]),
+    ))
+    expect(approvalStatus.priority).toBe('10')
+
+    const question = activityPush(await publish(
+      apple, registry, client, 'room-a',
+      v2Body(6, [{ ...row, title: 'Renamed', focus: '等你回答', status: 'waitingAnswer' }]),
+    ))
+    expect(question.priority).toBe('10')
+
+    const added = activityPush(await publish(
+      apple, registry, client, 'room-a',
+      v2Body(7, [
+        { ...row, title: 'Renamed', focus: '等你回答', status: 'waitingAnswer' },
+        { sessionId: 'from-a-2', title: 'Second', runningSince },
+      ]),
+    ))
+    expect(added.priority).toBe('10')
+
+    const approval = activityPush(await publish(
+      apple, registry, client, 'room-a',
+      v2Body(8, [
+        { ...row, title: 'Renamed', focus: '等你回答', status: 'waitingAnswer' },
+        { sessionId: 'from-a-2', title: 'Second', runningSince },
+      ], {
+        approvals: [{ requestId: 'r1', sessionId: 'from-a', tool: 'Bash', detail: 'rm' }],
+      }),
+    ))
+    expect(approval.priority).toBe('10')
+
+    const started = activityPush(await publish(
+      apple, registry, client, 'room-a',
+      v2Body(9, [
+        { ...row, title: 'Renamed', focus: '换一句', status: 'waitingAnswer' },
+        { sessionId: 'from-a-2', title: 'Second', runningSince },
+      ], {
+        phase: 'start',
+        approvals: [{ requestId: 'r1', sessionId: 'from-a', tool: 'Bash', detail: 'rm' }],
+      }),
+    ))
+    expect(started.event).toBe('update')
+    expect(started.priority).toBe('10')
+
+    const removed = activityPush(await publish(
+      apple, registry, client, 'room-a',
+      v2Body(10, [
+        { ...row, title: 'Renamed', focus: '只留一项', status: 'waitingAnswer' },
+      ], {
+        approvals: [{ requestId: 'r1', sessionId: 'from-a', tool: 'Bash', detail: 'rm' }],
+      }),
+    ))
+    expect(removed.priority).toBe('10')
+
+    const ended = activityPush(await publish(
+      apple, registry, client, 'room-a', v2Body(11, []),
+    ))
+    // host-b is still running, so this publish updates the shared card at
+    // priority 10 because rows were removed. Empty both hosts to end it.
+    expect(ended.priority).toBe('10')
+    expect(ended.event).toBe('update')
+
+    const closed = activityPush(await publish(
+      apple, registry, client, 'room-b', v2Body(2, [], {}, 'host-b'),
+    ))
+    expect(closed.event).toBe('end')
+    expect(closed.priority).toBe('10')
+
+    await apple.close()
+  })
+
+  it('lowers priority for a v1 card when only the stored snapshot focus changed', async () => {
+    const apple = await fakeApple(() => ({ status: 200 }))
+    const registry = new PushRegistry()
+    registry.register('room-a', {
+      deviceId: 'phone',
+      token: 'aabbccdd',
+      platform: 'ios',
+      environment: 'sandbox',
+      locale: 'zh',
+      mutedKinds: [],
+      liveActivityToken: 'feedface',
+      liveActivityStartToken: null,
+    })
+    const client = fakeClient(apple, testKey().pem)
+    const row = { sessionId: 'session-1', title: 'Refactor', runningSince, focus: '正在调查' }
+    const opened = activityPush(await publish(
+      apple, registry, client, 'room-a', v2Body(1, [row]),
+    ))
+    expect(opened.priority).toBe('10')
+    expect(opened.rows[0]).toMatchObject({ id: 'session-1', focus: '正在调查' })
+    expect(opened.rows[0]).not.toHaveProperty('hostId')
+
+    const focusOnly = activityPush(await publish(
+      apple, registry, client, 'room-a', v2Body(2, [{ ...row, focus: '正在修复' }]),
+    ))
+    expect(focusOnly.priority).toBe('5')
+    expect(focusOnly.rows[0]?.['focus']).toBe('正在修复')
+    await apple.close()
+  })
+
+  it('starts a card at priority 10 and carries focus', async () => {
+    const apple = await fakeApple(() => ({ status: 200 }))
+    const registry = new PushRegistry()
+    registry.register('room-a', {
+      deviceId: 'phone',
+      token: 'aabbccdd',
+      platform: 'ios',
+      environment: 'sandbox',
+      locale: 'zh',
+      mutedKinds: [],
+      liveActivityVersion: 2,
+      liveActivityToken: null,
+      liveActivityStartToken: '9999',
+    })
+    const client = fakeClient(apple, testKey().pem)
+    const started = activityPush(await publish(
+      apple, registry, client, 'room-a',
+      v2Body(1, [{ sessionId: 'session-1', title: 'Refactor', runningSince, focus: '正在调查' }], {
+        phase: 'start',
+      }),
+    ))
+    expect(started.event).toBe('start')
+    expect(started.priority).toBe('10')
+    expect(started.rows[0]).toMatchObject({ id: 'session-1', focus: '正在调查' })
+    await apple.close()
+  })
+
+  it('sends a turn_end summary as the alert body and keeps the original body without one', async () => {
+    const apple = await fakeApple(() => ({ status: 200 }))
+    const registry = new PushRegistry()
+    registry.register('room-a', {
+      deviceId: 'phone',
+      token: 'aabbccdd',
+      platform: 'ios',
+      environment: 'sandbox',
+      locale: 'zh',
+      mutedKinds: [],
+      liveActivityToken: null,
+      liveActivityStartToken: null,
+    })
+    const client = fakeClient(apple, testKey().pem)
+    const summarized = readNotification({
+      title: '回合完成',
+      body: '会话已完成',
+      kind: 'turn_end',
+      summary: '已修好远端 CI',
+    })
+    expect(summarized).not.toBeNull()
+    if (summarized === null) throw new Error('unreadable notification')
+    await deliver({ registry, apns: client, fcm: null, log: () => {} }, 'room-a', summarized)
+    const withSummary = JSON.parse(apple.seen[0]?.body ?? '{}') as {
+      aps: { alert: { body: string } }
+    }
+    expect(withSummary.aps.alert.body).toBe('已修好远端 CI')
+
+    const plain = readNotification({
+      title: '回合完成',
+      body: '会话已完成',
+      kind: 'turn_end',
+    })
+    if (plain === null) throw new Error('unreadable notification')
+    const start = apple.seen.length
+    await deliver({ registry, apns: client, fcm: null, log: () => {} }, 'room-a', plain)
+    const withoutSummary = JSON.parse(apple.seen[start]?.body ?? '{}') as {
+      aps: { alert: { body: string } }
+    }
+    expect(withoutSummary.aps.alert.body).toBe('会话已完成')
+    await apple.close()
+  })
 })

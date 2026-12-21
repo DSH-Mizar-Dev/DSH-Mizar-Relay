@@ -26,7 +26,12 @@
  */
 import type { ApnsClient, ApnsEnvironment, ApnsNotification, ApnsResult } from './apns.js'
 import type { FcmAndroidV1Message, FcmClient, FcmMessage, FcmResult } from './fcm.js'
-import { aggregateActivity, type ActivityHostSnapshot, type AggregatedActivityContentState } from './activity-aggregate.js'
+import {
+  aggregateActivity,
+  clipActivityFocus,
+  type ActivityHostSnapshot,
+  type AggregatedActivityContentState,
+} from './activity-aggregate.js'
 
 /** Which push service a device's token belongs to. */
 export type PushPlatform = 'ios' | 'android'
@@ -102,6 +107,13 @@ export interface PushRequest {
   readonly kind: string
   readonly title: string
   readonly body: string
+  /**
+   * Past-tense one-line result for a finished turn.
+   *
+   * Present only when `kind` is `turn_end` and the publisher sent a non-empty
+   * sentence. Delivery uses it as the notification body ahead of `body`.
+   */
+  readonly summary?: string
   /**
    * Where the notification came from, shown under the title.
    *
@@ -361,10 +373,15 @@ export function readNotification(value: unknown): PushRequest | null {
   if (revision !== undefined &&
     (!Number.isSafeInteger(revision) || (revision as number) < 0)) return null
   const sessionId = record['sessionId']
+  const kind = typeof record['kind'] === 'string' ? record['kind'].slice(0, 32) : 'unknown'
+  const summary = kind === 'turn_end' && typeof record['summary'] === 'string'
+    ? record['summary'].trim().slice(0, 400)
+    : ''
   return {
-    kind: typeof record['kind'] === 'string' ? record['kind'].slice(0, 32) : 'unknown',
+    kind,
     title: title.slice(0, 200),
     body: body.slice(0, 400),
+    ...(summary === '' ? {} : { summary }),
     subtitle: typeof subtitle === 'string' ? subtitle.trim().slice(0, 120) : '',
     sessionId: typeof sessionId === 'string' && sessionId !== '' ? sessionId.slice(0, 200) : null,
     threadId: typeof record['threadId'] === 'string' ? record['threadId'].slice(0, 200) : 'mizar',
@@ -399,6 +416,18 @@ function androidAlertKind(kind: string): string {
   return kind === 'turn_end' ? 'turn-complete' : kind
 }
 
+/**
+ * The sentence a turn-end banner shows.
+ *
+ * A non-empty `summary` is the judge's past-tense result and replaces the
+ * generic body. Any other kind, or a blank summary, keeps the body the
+ * publisher already sent.
+ */
+function notificationBody(request: PushRequest): string {
+  const summary = request.kind === 'turn_end' ? request.summary?.trim() ?? '' : ''
+  return summary === '' ? request.body : summary
+}
+
 function androidAlertMessage(
   request: PushRequest,
   device: PushDevice,
@@ -419,7 +448,7 @@ function androidAlertMessage(
     sentAt: String(request.sentAt),
     kind: androidAlertKind(request.kind),
     title: request.title,
-    body: request.body,
+    body: notificationBody(request),
   }
   if (request.revision !== undefined) data['revision'] = String(request.revision)
   if (request.sessionId !== null) data['sessionId'] = request.sessionId
@@ -651,6 +680,16 @@ export class PushRegistry {
     this.#roomAvailable.set(room, true)
     this.#activityRevision += 1
     return true
+  }
+
+  /** The host snapshot currently merged for one room, if one has been stored. */
+  activityHostSnapshot(room: string): ActivityHostSnapshot | undefined {
+    return this.#activitySnapshots.get(room)?.snapshot
+  }
+
+  /** Whether this room's rows are drawn offline until the next accepted snapshot. */
+  roomMarkedOffline(room: string): boolean {
+    return this.#roomAvailable.get(room) === false
   }
 
   needsActivitySnapshot(room: string): boolean {
@@ -1225,7 +1264,7 @@ export async function deliver(
             const message: FcmMessage = androidV1 ?? {
               deviceToken: device.token,
               title: request.title,
-              body: request.body,
+              body: notificationBody(request),
               collapseId: request.collapseId,
               urgent,
               sessionId: request.sessionId,
@@ -1242,7 +1281,7 @@ export async function deliver(
             const notification = {
               deviceToken: device.token,
               title: request.title,
-              body: request.body,
+              body: notificationBody(request),
               subtitle: request.subtitle,
               threadId: request.threadId,
               collapseId: request.collapseId,
@@ -1526,6 +1565,8 @@ export interface ActivityRequest {
     readonly waitingSince?: number
     readonly status?: 'running' | 'waitingApproval' | 'waitingAnswer' | 'offline'
     readonly allowedDeviceIds?: readonly string[]
+    /** Optional macro stage sentence. Blank text is dropped at parse time. */
+    readonly focus?: string
   }[]
   /**
    * The approvals waiting on the operator, oldest first.
@@ -1644,6 +1685,7 @@ export function readActivity(value: unknown): ActivityRequest | null {
     waitingSince?: number
     status?: 'running' | 'waitingApproval' | 'waitingAnswer' | 'offline'
     allowedDeviceIds?: readonly string[]
+    focus?: string
   }[] = []
   for (const entry of raw) {
     if (rows.length >= (isV2 ? MAX_V2_ACTIVITY_ITEMS : MAX_ACTIVITY_ROWS)) break
@@ -1666,6 +1708,7 @@ export function readActivity(value: unknown): ActivityRequest | null {
     ) return null
     const allowedDeviceIds = isV2 ? readAllowedDeviceIds(row['allowedDeviceIds']) : undefined
     if (allowedDeviceIds === null) return null
+    const focus = clipActivityFocus(typeof row['focus'] === 'string' ? row['focus'] : undefined)
     rows.push({
       sessionId: isV2 ? sessionId : sessionId.slice(0, MAX_ACTIVITY_ID_LENGTH),
       title: typeof row['title'] === 'string'
@@ -1675,6 +1718,7 @@ export function readActivity(value: unknown): ActivityRequest | null {
       ...(waitingSince === undefined ? {} : { waitingSince }),
       ...(status === undefined ? {} : { status: status as NonNullable<(typeof rows)[number]['status']> }),
       ...(allowedDeviceIds === undefined ? {} : { allowedDeviceIds }),
+      ...(focus === undefined ? {} : { focus }),
     })
   }
   const approvals = readApprovals(record['approvals'], isV2)
@@ -1764,6 +1808,85 @@ function readApprovals(value: unknown, isV2 = false): ActivityRequest['approvals
   return approvals
 }
 
+function canonicalActivityRow(row: ActivityHostSnapshot['rows'][number]): string {
+  return JSON.stringify([
+    row.sessionId,
+    row.title,
+    row.runningSince,
+    row.waitingSince ?? null,
+    row.status ?? 'running',
+    row.allowedDeviceIds ?? null,
+  ])
+}
+
+function canonicalActivityFocus(row: ActivityHostSnapshot['rows'][number]): string {
+  return JSON.stringify([row.sessionId, clipActivityFocus(row.focus) ?? ''])
+}
+
+function canonicalActivityApproval(approval: ActivityHostSnapshot['approvals'][number]): string {
+  return JSON.stringify([
+    approval.requestId,
+    approval.sessionId,
+    approval.tool,
+    approval.detail,
+    approval.requestedAt ?? null,
+    approval.requiresDetail === true,
+    approval.allowedDeviceIds ?? null,
+  ])
+}
+
+function sameCanonicalList(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false
+  const orderedLeft = [...left].sort()
+  const orderedRight = [...right].sort()
+  return orderedLeft.every((value, index) => value === orderedRight[index])
+}
+
+/**
+ * Whether this host snapshot differs from the previous one only in `focus`.
+ *
+ * Row identity, title, timers, status, audience, and approvals have to match.
+ * A missing focus and a blank one are the same sentence. The caller already
+ * excludes starts, ends, and a room that was offline.
+ */
+function activitySnapshotFocusOnly(
+  previous: ActivityHostSnapshot,
+  next: ActivityHostSnapshot,
+): boolean {
+  if (previous.hostId !== next.hostId || previous.hostName !== next.hostName) return false
+  if (!sameCanonicalList(previous.rows.map(canonicalActivityRow), next.rows.map(canonicalActivityRow))) {
+    return false
+  }
+  if (!sameCanonicalList(
+    previous.approvals.map(canonicalActivityApproval),
+    next.approvals.map(canonicalActivityApproval),
+  )) {
+    return false
+  }
+  return !sameCanonicalList(
+    previous.rows.map(canonicalActivityFocus),
+    next.rows.map(canonicalActivityFocus),
+  )
+}
+
+/**
+ * Priority for one Live Activity update.
+ *
+ * Apple's ActivityKit budget counts priority 10. A heartbeat, and an update
+ * whose only change since the stored host snapshot is the `focus` sentence,
+ * ride at 5. Starting a card, ending it, adding or removing a row, and any
+ * approval or question change leave this empty so the client sends 10.
+ */
+function activityUpdatePriority(
+  request: ActivityRequest,
+  focusOnlyUpdate: boolean,
+): { readonly priority: 5 } | Record<string, never> {
+  if (request.heartbeat === true || (request.phase === 'update' && focusOnlyUpdate)) {
+    return { priority: 5 }
+  }
+  return {}
+}
+
 /**
  * Start a Live Activity on every iPhone in a room that has none, or update the
  * ones that have one.
@@ -1802,26 +1925,38 @@ export async function deliverActivity(
   const enabled = options.apns !== null || (options.fcm ?? null) !== null
   const apns = options.apns
   let snapshotAccepted = false
+  let focusOnlyUpdate = false
   if (
     request.hostId !== undefined &&
     request.hostName !== undefined &&
     request.snapshotVersion !== undefined &&
     request.sentAt !== undefined
   ) {
+    const previousSnapshot = options.registry.activityHostSnapshot(room)
+    const wasOffline = options.registry.roomMarkedOffline(room)
+    const nextSnapshot: ActivityHostSnapshot = {
+      hostId: request.hostId,
+      hostName: request.hostName,
+      // readActivity already bounds v2 snapshots to MAX_V2_ACTIVITY_ITEMS.
+      // Keep the complete validated host snapshot for later aggregation;
+      // legacy APNs payloads remain independently limited to two below.
+      rows: request.rows,
+      approvals: request.approvals,
+    }
     snapshotAccepted = options.registry.setActivitySnapshot(
       room,
-      {
-        hostId: request.hostId,
-        hostName: request.hostName,
-        // readActivity already bounds v2 snapshots to MAX_V2_ACTIVITY_ITEMS.
-        // Keep the complete validated host snapshot for later aggregation;
-        // legacy APNs payloads remain independently limited to two below.
-        rows: request.rows,
-        approvals: request.approvals,
-      },
+      nextSnapshot,
       request.revision,
       request.sentAt,
     )
+    // Compare the host snapshot this publish replaces. Other hosts are
+    // unchanged, so the merged card moves only when this snapshot does.
+    // Elapsed time and the aggregate revision are derived and do not count.
+    // Coming back from offline rewrites every row's status, which is not a
+    // focus-only piggyback.
+    if (snapshotAccepted && previousSnapshot !== undefined && !wasOffline) {
+      focusOnlyUpdate = activitySnapshotFocusOnly(previousSnapshot, nextSnapshot)
+    }
   }
   const devices = options.registry.devices(room)
   if (devices.length === 0) {
@@ -1907,7 +2042,13 @@ export async function deliverActivity(
         .devicesForActivityToken(device.token, device.environment ?? 'production')
         .some(({ device: member }) => member.liveActivityVersion === 2)
       if (device.liveActivityVersion === 2 || groupHasV2) {
-        const result = await deliverAggregatedActivity({ ...options, apns }, room, device, request)
+        const result = await deliverAggregatedActivity(
+          { ...options, apns },
+          room,
+          device,
+          request,
+          focusOnlyUpdate,
+        )
         tally.sent += result.sent
         tally.failed += result.failed
         tally.dropped += result.dropped
@@ -1928,6 +2069,7 @@ export async function deliverActivity(
             environment,
             rows: request.rows.slice(0, 2),
             approvals: request.approvals.slice(0, 2),
+            ...activityUpdatePriority(request, focusOnlyUpdate),
           }),
         )
         if (result.delivered) {
@@ -2020,6 +2162,7 @@ async function deliverAggregatedActivity(
   room: string,
   device: PushDevice,
   request: ActivityRequest,
+  focusOnlyUpdate = false,
 ): Promise<{ readonly sent: number; readonly failed: number; readonly dropped: number }> {
   const environment = device.environment ?? 'production'
   return await options.registry.enqueueActivity(device.token, environment, async () => {
@@ -2107,9 +2250,7 @@ async function deliverAggregatedActivity(
           approvals: request.approvals,
           contentState,
           ...(request.staleAfter === undefined ? {} : { staleAfter: request.staleAfter }),
-          // A heartbeat repeats the card that is already up; it must not spend
-          // the priority-10 ActivityKit budget a real state change needs.
-          ...(request.heartbeat === true ? { priority: 5 as const } : {}),
+          ...activityUpdatePriority(request, focusOnlyUpdate),
         }),
       )
       if (result.delivered) return { sent: 1, failed: 0, dropped: 0 }
