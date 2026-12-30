@@ -10,7 +10,7 @@
 # that have nothing to do with this software, so nothing is fetched there.
 #
 # Output: <output-dir>/dsh-mizar-relay-<version>.tar.gz
-#         default output-dir: $MIZAR_RELEASE_DIR, or ../../release/dsh-relay
+#         default output-dir: $MIZAR_RELEASE_DIR, or ../release/dsh-relay
 #
 # Nothing secret goes in. `relay.config.json` is generated from the example with
 # an empty token list and mode 600; the operator's tunnel token is created on the
@@ -20,7 +20,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-OUT="${1:-${MIZAR_RELEASE_DIR:-$ROOT/../../release/dsh-relay}}"
+OUT="${1:-${MIZAR_RELEASE_DIR:-$ROOT/../release/dsh-relay}}"
 
 say() { printf '  %s\n' "$*"; }
 die() { printf '\n  ✗ %s\n\n' "$*" >&2; exit 1; }

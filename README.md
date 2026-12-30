@@ -98,7 +98,7 @@ token（各只打印一次），写 systemd 服务与每日自动更新 timer，
 打包成一个自包含的 bundle，然后在服务器上装：
 
 ```sh
-npm run pack                                  # → ../../release/dsh-relay/dsh-mizar-relay-<版本>.tar.gz
+npm run pack                                  # → ../release/dsh-relay/dsh-mizar-relay-<版本>.tar.gz
 ```
 
 bundle 里已经带好编译后的 `lib/`、唯一依赖 `ws`、`install.sh`（装成 systemd 服务）、
